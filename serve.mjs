@@ -6,7 +6,7 @@
 //   node serve.mjs run        在前台运行（看日志、调试用）
 // 每个学习项目在数据目录下的 <项目>/ 里：topic.json 是项目本身，data/qa/ 是问答（一问一个 JSON 文件），
 // files/ 是页面上的 AI 存下的资料。
-// 页面里提问，走这台电脑上 Claude Code 的登录（claude -p），花的是它的额度。
+// 页面里提问，走这台电脑上命令行 AI 的登录和额度：按 pi、codex、claude 的顺序找，有哪个用哪个（见下面「本机的 AI」）。
 // 它能上网查；只读得到这个项目的文件夹和 topic.json 里 sources 写的路径（数据目录的 settings.json 里
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
 import http from 'node:http';
@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
@@ -123,7 +124,7 @@ async function handle(req, res) {
     if (req.method !== 'DELETE' && !String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'type' });
   }
   const url = new URL(req.url, BASE);
-  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE });
+  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE, agent: findAgent().name });
   // 页面用的几个开源库（Markdown、清理 HTML、公式），放在本机，不从网上取
   if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(res, url.pathname.slice(9));
   const parts = url.pathname.split('/').filter(Boolean);
@@ -462,11 +463,14 @@ async function ask(req, res, dir) {
 }
 
 // ---------- 本机的 AI ----------
+// 用哪一个：按 pi、codex、claude 的顺序找，找到哪个用哪个（环境变量 VIBE_LEARNING_AGENT=pi|codex|claude 可以指定）。
+// 三条路都照下面 CLAUDE_TOOLS 的意思给同样的权限：能上网查；默认只读得到这个项目的文件夹和 sources 里写的路径
+// （数据目录的 settings.json 里 readAnywhere 为 true 时整台电脑都能读）；只往这个项目的 files/ 里写；不运行命令。哪一条做不到，写在它自己的注释里。
 // tools：learn（回答问题：能读、能搜、能上网查，只能往 files/ 里写）、research（开题：能读、能上网查，不写）、none。
-// 读：默认只读得到这个项目的文件夹（工作目录）和 sources 里写的路径（--add-dir）；settings.json 里 readAnywhere 为 true 时整台电脑都能读
 // 返回 { done: Promise<{ text, model } 或 { error, message, text }>, kill }
 const SYSTEM = '你在学习者自己电脑上的学习页面里当导师。回答格式、规则和材料都在用户消息里，严格照着做。';
-// 只有一档：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
+const AGENT_ORDER = ['pi', 'codex', 'claude'];
+// Claude Code：只有一档：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
 const CLAUDE_MODEL = 'opus';
 const CLAUDE_EFFORT = 'high';
 // 每种是 [能用的工具, 不用问就允许的]；没列进第二项的，--permission-mode dontAsk 下一律拒绝。
@@ -476,7 +480,7 @@ const CLAUDE_TOOLS = {
   research: ['Read,Grep,Glob,WebSearch,WebFetch', 'WebSearch,WebFetch'],
 };
 const READ_ANYWHERE = 'Read,Grep,Glob';
-const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。';
+const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在装了 Vibe Learning 的那个 AI 工具里说「让 Vibe Learning 能读我电脑上的文件」。';
 // 数据目录下的 settings.json：{ "readAnywhere": true } 让页面上的 AI 能读整台电脑的文件
 function settings() {
   const s = readJson(path.join(ROOT, 'settings.json'));
@@ -493,8 +497,27 @@ function sourceDirs(cwd) {
   }
   return [...out].slice(0, 8);
 }
-// 从 Claude Code 里启动时会带上这些，传给子进程会让它以为自己是嵌套会话
-const SESSION_ENV = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID', 'CLAUDE_EFFORT'];
+
+// 找命令行工具：先看 PATH，再看 node 旁边（nvm、全局 npm 装的都在那）和几个常见位置
+function findCli(name) {
+  const dirs = [...new Set([...(process.env.PATH ?? '').split(path.delimiter), path.dirname(process.execPath), path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean))];
+  for (const d of dirs) {
+    const p = path.join(d, name);
+    try {
+      if (fs.statSync(p).isFile()) { fs.accessSync(p, fs.constants.X_OK); return p; }
+    } catch { /* 这里没有，看下一个 */ }
+  }
+  return null;
+}
+// 用哪个 AI：VIBE_LEARNING_AGENT 指定的排在最前，没有再按 pi、codex、claude 的顺序
+function findAgent() {
+  const want = process.env.VIBE_LEARNING_AGENT;
+  for (const name of [...(want ? [want] : []), ...AGENT_ORDER.filter((a) => a !== want)]) {
+    const bin = findCli(name);
+    if (bin) return { name, bin };
+  }
+  return { name: null, bin: null };
+}
 
 // 每个项目正在跑的 AI（开题、回答），删项目时先停掉
 const RUNS = new Map();
@@ -505,13 +528,28 @@ function runAgent(opts) {
   run.done.then(() => { set.delete(run); if (!set.size && RUNS.get(opts.cwd) === set) RUNS.delete(opts.cwd); });
   return run;
 }
-function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+function startAgent(opts) {
+  const { name, bin } = findAgent();
+  if (name === 'pi') return startPi(opts, bin);
+  if (name === 'codex') return startCodex(opts, bin);
+  if (name === 'claude') return startClaude(opts, bin);
+  // 一个都没装：马上告诉页面
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  settle({ error: 'no_cli', message: '', text: '' });
+  return { done, kill() {} };
+}
+
+// 从 Claude Code 里启动时会带上这些，传给子进程会让它以为自己是嵌套会话
+const SESSION_ENV = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID', 'CLAUDE_EFFORT'];
+// Claude Code：在项目目录里跑，读的范围靠工作目录和 --add-dir，写的范围靠 Edit(./files/**)，不运行命令靠没列 Bash
+function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }, bin) {
   const env = { ...process.env };
   for (const k of SESSION_ENV) delete env[k];
   const t = CLAUDE_TOOLS[tools];
   const wide = t && settings().readAnywhere === true;
   const access = !t ? [] : ['--allowedTools', wide ? READ_ANYWHERE + ',' + t[1] : t[1], ...sourceDirs(cwd).flatMap((d) => ['--add-dir', d]), '--permission-mode', 'dontAsk'];
-  const child = spawn('claude', [
+  const child = spawn(bin, [
     '-p', '--safe-mode', '--tools', t ? t[0] : '', ...access,
     '--strict-mcp-config', '--no-session-persistence',
     '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
@@ -552,16 +590,221 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
   return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
 }
 
+// pi：在一个只给它用的配置目录里跑（数据目录下的 _pi/）：不带学习者自己的扩展、技能和 MCP，模型和登录用他 pi 的（做个链接）。
+// 读写的范围 pi 自己的工具不管，由 pi/agent-tools.ts 管，范围用环境变量传给它（VL_CWD、VL_READ_ROOTS、VL_READ_ANYWHERE、VL_WRITE_ROOT、VL_CAN_WRITE）。
+// pi 没有内置的联网工具：联网的 MCP 服务器写在数据目录的 pi-mcp.json 里（和 pi 的 mcp.json 一个格式，服务器写 "exposure": "direct"），
+// 没有这个文件就只能靠模型自己的知识。模型见 piModel；思考力度：VIBE_LEARNING_PI_THINKING。
+// 从 Pi 里启动时会带上这些，传给子进程会让它以为自己在那个会话里
+const PI_SESSION_ENV = ['PI_CODING_AGENT', 'PI_SESSION_ID', 'PI_SESSION_FILE', 'PI_PROVIDER', 'PI_MODEL', 'PI_REASONING_LEVEL', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR'];
+const PI_TOOLS = { learn: ['read', 'grep', 'find', 'write'], research: ['read', 'grep', 'find'], none: [] };
+// pi 用哪个模型：VIBE_LEARNING_PI_MODEL 指定了就用它；不然看他在 pi 里设的默认模型，但 --model 认不准会模糊匹配到别的模型，
+// 所以只在他设的那个确实还在模型列表里时才用；对不上就不传 --model，让 pi 自己挑
+const PI_models = { at: 0, ids: [] };
+function piModel(home, bin, env) {
+  if (process.env.VIBE_LEARNING_PI_MODEL) return process.env.VIBE_LEARNING_PI_MODEL;
+  const s = readJson(path.join(home, 'settings.json'));
+  if (!s?.defaultModel) return '';
+  const id = [s.defaultProvider, s.defaultModel].filter(Boolean).join('/');
+  if (Date.now() - PI_models.at > 600000) {
+    let ids = [];
+    try {
+      ids = execFileSync(bin, ['--list-models'], { encoding: 'utf8', timeout: 30000, env: { ...env, PI_OFFLINE: '1' }, stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 2).map((p) => p[0] + '/' + p[1]);
+    } catch { /* 列不出来就当对不上 */ }
+    PI_models.ids = ids;
+    PI_models.at = Date.now();
+  }
+  return PI_models.ids.includes(id) ? id : '';
+}
+// 模型列表：照他 pi 的 models.json 复制一份（没有就不写，pi 用内置的目录），只改一处。
+// pi 把 open.bigmodel.cn、api.z.ai 认成 z.ai，认成 z.ai 就不发 reasoning_effort，智谱那边的 API 默认按 max 想：
+// 实测 glm-5.3-flash、glm-5.4 会把输出额度全花在想上，一个字没写就到了上限。智谱的文档写明 GLM-5.2 起能用
+// reasoning_effort（max、high、low），所以这一份里把它打开，pi 的思考力度才传得得过去。他自己写明了 supportsReasoningEffort 的不动。
+function piModels(home, dir) {
+  const src = readJson(path.join(home, 'models.json'));
+  if (!src) return;
+  for (const p of Object.values(src.providers ?? {})) {
+    if (!/open\.bigmodel\.cn|api\.z\.ai/i.test(p?.baseUrl ?? '')) continue;
+    for (const m of Array.isArray(p.models) ? p.models : []) {
+      const compat = { ...(p.compat ?? {}), ...(m.compat ?? {}) };
+      if (compat.supportsReasoningEffort !== undefined) continue;
+      m.compat = { ...compat, supportsReasoningEffort: true, thinkingLevelMap: compat.thinkingLevelMap ?? { minimal: 'low', low: 'low', medium: 'low', high: 'high', xhigh: 'max', max: 'max' } };
+    }
+  }
+  fs.writeFileSync(path.join(dir, 'models.json'), JSON.stringify(src, null, 2) + '\n');
+}
+function startPi({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }, bin) {
+  const env = { ...process.env };
+  for (const k of PI_SESSION_ENV) delete env[k];
+  const dir = path.join(ROOT, '_pi');
+  const home = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent');
+  const mcp = path.resolve(process.env.VIBE_LEARNING_PI_MCP || path.join(ROOT, 'pi-mcp.json'));
+  const wide = settings().readAnywhere === true;
+  let servers = 0;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    // 登录：链接到他自己的，后来登录了这边也跟着变
+    const auth = path.join(dir, 'auth.json');
+    fs.rmSync(auth, { force: true });
+    if (fs.existsSync(path.join(home, 'auth.json'))) fs.symlinkSync(path.join(home, 'auth.json'), auth);
+    piModels(home, dir);
+    // 联网工具：数据目录的 pi-mcp.json；没有就给个空的，不去连任何服务器
+    const link = path.join(dir, 'mcp.json');
+    fs.rmSync(link, { force: true });
+    if (fs.existsSync(mcp)) fs.symlinkSync(mcp, link); else fs.writeFileSync(link, '{ "mcpServers": {} }\n');
+    servers = Object.keys(readJson(link)?.mcpServers ?? {}).length;
+  } catch (e) { console.error(new Date().toISOString(), '给 pi 准备配置目录没成：', e.message); }
+  const model = piModel(home, bin, { ...env, PI_CODING_AGENT_DIR: dir });
+  const web = tools !== 'none' && servers ? ['mcp__*'] : [];
+  const names = [...(PI_TOOLS[tools] ?? []), ...web];
+  Object.assign(env, { PI_CODING_AGENT_DIR: dir, VL_CWD: cwd, VL_READ_ROOTS: JSON.stringify([cwd, ...sourceDirs(cwd)]), VL_READ_ANYWHERE: wide ? '1' : '', VL_WRITE_ROOT: path.join(cwd, 'files'), VL_CAN_WRITE: tools === 'learn' ? '1' : '' });
+  const child = spawn(bin, [
+    '-p', '--mode', 'json', '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-themes',
+    '-e', path.join(HERE, 'pi', 'agent-tools.ts'), ...(web.length ? ['-e', 'builtin:mcp'] : []),
+    ...(names.length ? ['--tools', names.join(',')] : ['--no-tools']),
+    '--thinking', process.env.VIBE_LEARNING_PI_THINKING || CLAUDE_EFFORT, ...(model ? ['--model', model] : []),
+    '--system-prompt', SYSTEM + (tools !== 'none' && !wide ? NARROW : ''),
+  ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let text = '';
+  let final = '';
+  let stderr = '';
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  let over = false;
+  const finish = (o) => { if (!over) { over = true; settle(o); } };
+  child.on('error', (e) => finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text }));
+  child.stdin.on('error', () => {});
+  child.stdin.end(prompt);
+  child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-4000); });
+  // 一行一个 JSON。不用 readline：它会把 U+2028 也当换行，而 JSON 字符串里可以有这个字
+  const dec = new StringDecoder('utf8');
+  let buf = '';
+  child.stdout.on('data', (b) => {
+    buf += dec.write(b);
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line || over) continue;
+      let o;
+      try { o = JSON.parse(line); } catch { continue; }
+      if (o.type === 'tool_execution_start') {
+        // 它去查资料了：之前说的话作废，回答以查完之后的为准（和 Claude Code 那条路一样）
+        text = '';
+        onStatus(toolStatus(o.toolName, o.args));
+      } else if (o.type === 'message_update' && o.assistantMessageEvent?.type === 'text_delta') {
+        const d = o.assistantMessageEvent.delta;
+        if (typeof d === 'string') { text += d; onDelta(d); }
+      } else if (o.type === 'message_end' && o.message?.role === 'assistant') {
+        const m = o.message;
+        if (m.stopReason === 'error') finish({ error: errorCode(m.errorMessage), message: String(m.errorMessage ?? '').slice(0, 400), text });
+        // 写到长度上限了（思考太久的模型会把额度全花在想上）：当失败交给页面，别把半截当答案
+        else if (m.stopReason === 'length') finish({ error: 'truncated', message: '写到长度上限了，回答没写完', text });
+        else if (m.stopReason === 'stop') {
+          // 写完的那条是准的，流里拼起来的字以它为准
+          const t = (Array.isArray(m.content) ? m.content : []).filter((c) => c?.type === 'text').map((c) => c.text).join('\n');
+          if (t) final = t;
+        }
+      }
+    }
+  });
+  child.on('close', () => {
+    if (over) return;
+    if (final || text) return finish({ text: final || text, model: model.split('/').pop() || '' });
+    const err = stderr.trim();
+    if (err) console.error(new Date().toISOString(), 'pi：', err.slice(-800));
+    finish({ error: errorCode(err || 'upstream'), message: err.slice(-400), text });
+  });
+  return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
+}
+
+// codex：沙箱只读（--sandbox read-only）——能上网查（tools.web_search），读得到项目文件夹，但存不了 files/，也拦不住它跑只读的命令（比如 ls、cat）；
+// 做不到 Claude Code 和 pi 那样「只写 files/」，所以三条路里排最后。模型：VIBE_LEARNING_CODEX_MODEL；思考力度：VIBE_LEARNING_CODEX_EFFORT。
+// 系统提示词换不掉，放在用户消息最前面。没登录时 codex exec 不报错、一直等着，所以先问一句 codex login status。
+function startCodex(opts, bin) {
+  let child = null;
+  let over = false;
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  const finish = (o) => { if (!over) { over = true; settle(o); } };
+  execFile(bin, ['login', 'status'], { timeout: 15000 }, (e, stdout) => {
+    if (over) return;
+    if (e || /not logged in/i.test(String(stdout))) return finish({ error: 'session_expired', message: 'Codex 还没有登录。在终端运行 codex login 登录一次。', text: '' });
+    child = spawnCodex(opts, bin, finish);
+  });
+  return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text: '' }); child?.kill('SIGTERM'); } } };
+}
+function spawnCodex({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }, bin, finish) {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('CODEX_') && k !== 'CODEX_HOME') delete env[k];
+  const model = process.env.VIBE_LEARNING_CODEX_MODEL || '';
+  const out = path.join(os.tmpdir(), `vibe-learning-codex-${process.pid}-${Date.now().toString(36)}.txt`);
+  const child = spawn(bin, [
+    'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-C', cwd, '-s', 'read-only', '-c', 'approval_policy=never',
+    '-c', 'model_reasoning_effort=' + (process.env.VIBE_LEARNING_CODEX_EFFORT || CLAUDE_EFFORT), ...(tools !== 'none' ? ['-c', 'tools.web_search=true'] : []),
+    ...(model ? ['-m', model] : []), '-o', out,
+  ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let text = '';
+  let stderr = '';
+  const seen = new Map();
+  child.on('error', (e) => finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text }));
+  child.stdin.on('error', () => {});
+  child.stdin.end(SYSTEM + (tools !== 'none' ? NARROW : '') + '\n\n' + prompt);
+  child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-4000); });
+  const dec = new StringDecoder('utf8');
+  let buf = '';
+  child.stdout.on('data', (b) => {
+    buf += dec.write(b);
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      let o;
+      try { o = JSON.parse(line); } catch { continue; }
+      if (o.type === 'error' || o.type === 'turn.failed') {
+        const msg = String(o.message ?? o.error?.message ?? '').slice(0, 400);
+        return finish({ error: errorCode(msg), message: msg, text });
+      }
+      const it = o.item;
+      if (!it || typeof it !== 'object') continue;
+      if (it.type === 'agent_message' && typeof it.text === 'string') {
+        // 同一条消息的 text 是到这时为止的全文，只把新出来的那一截交出去
+        const sofar = seen.get(it.id ?? 'msg') ?? '';
+        if (it.text.startsWith(sofar)) { const d = it.text.slice(sofar.length); if (d) { text += d; onDelta(d); } }
+        else { text = it.text; onDelta(text); }
+        seen.set(it.id ?? 'msg', it.text);
+      } else if (o.type === 'item.started') {
+        text = '';
+        seen.clear();
+        onStatus(toolStatus(it.type, it));
+      }
+    }
+  });
+  child.on('close', () => {
+    let last = '';
+    try { last = fs.readFileSync(out, 'utf8').trim(); fs.rmSync(out, { force: true }); } catch { /* 没有最后一条 */ }
+    if (last || text) return finish({ text: last || text, model });
+    const err = stderr.trim();
+    if (err) console.error(new Date().toISOString(), 'codex：', err.slice(-800));
+    finish({ error: errorCode(err || 'upstream'), message: err.slice(-400), text });
+  });
+  return child;
+}
+
+// 它在做什么：页面上显示「在读 xxx」「在网上搜 xxx」。三家的工具名、参数名不一样，都认
 function toolStatus(name, input) {
   const i = input ?? {};
+  const n = String(name ?? '');
   const base = (f) => String(f ?? '').split('/').filter(Boolean).pop() ?? '';
   const cut = (v) => { const t = String(v ?? ''); return t.length > 40 ? t.slice(0, 40) + '…' : t; };
-  if (name === 'Read') return '在读 ' + base(i.file_path);
-  if (name === 'Grep') return '在搜「' + cut(i.pattern) + '」';
-  if (name === 'Glob') return '在找文件 ' + cut(i.pattern);
-  if (name === 'WebSearch') return '在网上搜「' + cut(i.query) + '」';
-  if (name === 'WebFetch') { try { return '在看网页 ' + new URL(i.url).host; } catch { return '在看网页'; } }
-  if (name === 'Write' || name === 'Edit') return '在存 ' + base(i.file_path);
+  const host = (u) => { try { return new URL(u).host; } catch { return ''; } };
+  const file = () => base(i.file_path ?? i.path);
+  if (n === 'Write' || n === 'Edit' || n === 'write' || n === 'file_change') return '在存 ' + file();
+  if (n === 'Read' || n === 'read' || n === 'ls') return '在读 ' + file();
+  if (n === 'Grep' || n === 'grep') return '在搜「' + cut(i.pattern) + '」';
+  if (n === 'Glob' || n === 'find') return '在找文件 ' + cut(i.pattern);
+  if (/search/i.test(n)) return '在网上搜「' + cut(i.search_query ?? i.query ?? i.q) + '」';
+  if (/fetch|read|web/i.test(n)) { const h = host(i.url); return h ? '在看网页 ' + h : '在看网页'; }
   return '在查资料';
 }
 
