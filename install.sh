@@ -1,11 +1,11 @@
 #!/bin/bash
-# Vibe Learning：安装，或者更新到最新（只支持 Mac）。
+# Vibe Learning：安装，或者更新到最新（Mac 和 Linux）。
 #
 #   curl -fsSL https://raw.githubusercontent.com/Tasihi89/vibe-learning/main/install.sh | bash
 #
 # 做的事：
-#   1. 确认这台 Mac 上装了 Claude Code
-#   2. 把程序放到 ~/.claude/skills/vibe-learning/（它同时是一个 Claude Code skill，打 /vibe-learning 就能用）
+#   1. 确认这台电脑上有能用的 AI 命令：pi、codex 或 claude，有一个就行（页面上的 AI 用哪个，serve.mjs 自己检测）
+#   2. 把程序放到 ~/.claude/skills/vibe-learning/（它同时是一个 Claude Code skill，打 /vibe-learning 就能用；Pi 从 ~/.agents/skills/ 也能装）
 #   3. 找一个 18 版以上的 Node；没有就下载官方的一份，只放在 ~/.vibe-learning/_node/，不动系统
 #   4. 运行 setup.mjs：在「应用程序」里做 Vibe Learning 图标、桌面放一个快捷方式、打开首页
 # 学习记录在 ~/.vibe-learning/，更新时不动。
@@ -26,18 +26,23 @@ main() {
   step() { printf '\n▶ %s\n' "$*"; }
   fail() { printf '\n✗ 没装好：%s\n' "$*" >&2; exit 1; }
 
-  [ "$(uname -s)" = "Darwin" ] || fail "Vibe Learning 目前只支持 Mac。"
+  [ "$(uname -s)" = "Darwin" ] || [ "$(uname -s)" = "Linux" ] || fail "Vibe Learning 目前只支持 Mac 和 Linux。"
 
-  # ---------- 1. Claude Code ----------
-  step "检查 Claude Code"
-  CLAUDE="$(command -v claude 2>/dev/null || true)"
-  for c in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" /opt/homebrew/bin/claude /usr/local/bin/claude; do
-    if [ -z "$CLAUDE" ] && [ -x "$c" ]; then CLAUDE="$c"; fi
+  # ---------- 1. AI 命令 ----------
+  step "检查 AI 命令（pi、codex 或 claude，有一个就行）"
+  FOUND=""
+  for a in pi codex claude; do
+    p="$(command -v "$a" 2>/dev/null || true)"
+    if [ -z "$p" ]; then
+      for c in "$HOME/.local/bin/$a" "$HOME/.claude/local/$a" /opt/homebrew/bin/$a /usr/local/bin/$a; do
+        if [ -z "$p" ] && [ -x "$c" ]; then p="$c"; fi
+      done
+    fi
+    if [ -n "$p" ]; then FOUND="$FOUND $a"; export PATH="$(dirname "$p"):$PATH"; fi
   done
-  [ -n "$CLAUDE" ] || fail "这台电脑上找不到 Claude Code。先装好它并登录（https://claude.com/claude-code），再运行一次。"
-  # 图标会记下现在的 PATH，确保里面有 claude
-  export PATH="$(dirname "$CLAUDE"):$PATH"
-  echo "  找到了：$CLAUDE"
+  [ -n "$FOUND" ] || fail "这台电脑上找不到 pi、codex 或 claude。先装好其中一个并登录（Claude Code：https://claude.com/claude-code），再运行一次。"
+  # 图标会记下现在的 PATH，确保里面有找到的命令
+  echo "  找到了：$FOUND"
 
   # ---------- 2. 程序 ----------
   step "下载 Vibe Learning"
@@ -45,7 +50,7 @@ main() {
   if [ -e "$DIR" ] && [ ! -f "$DIR/serve.mjs" ]; then
     fail "$DIR 已经有别的东西了（不是 Vibe Learning）。挪走它再运行一次。"
   fi
-  can_git() { /usr/bin/xcode-select -p >/dev/null 2>&1 && command -v git >/dev/null 2>&1; }
+  can_git() { command -v git >/dev/null 2>&1 && { [ "$(uname -s)" != "Darwin" ] || /usr/bin/xcode-select -p >/dev/null 2>&1; }; }
   if [ -n "${VIBE_LEARNING_SOURCE:-}" ]; then
     mkdir -p "$DIR"
     rsync -a --delete --exclude .git --exclude local "$VIBE_LEARNING_SOURCE/" "$DIR/"
@@ -75,23 +80,26 @@ main() {
   NODE=""
   # VIBE_LEARNING_NODE_DOWNLOAD=1：测试用，不管有没有 Node 都下载一份
   if [ -z "${VIBE_LEARNING_NODE_DOWNLOAD:-}" ]; then
-    for n in "$DATA/_node/bin/node" "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node; do
+    for n in "$DATA/_node/bin/node" "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
       if [ -z "$NODE" ] && [ -n "$n" ] && node_ok "$n"; then NODE="$n"; fi
     done
   fi
   if [ -z "$NODE" ]; then
-    case "$(uname -m)" in arm64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) fail "不认识这台 Mac 的芯片：$(uname -m)" ;; esac
+    case "$(uname -s)" in Darwin) OS=darwin ;; Linux) OS=linux ;; esac
+    case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; x86_64) ARCH=x64 ;; *) fail "不认识这台电脑的芯片：$(uname -m)" ;; esac
+    # 校验码：Mac 用 shasum，Linux 用 sha256sum
+    sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
     TMPN="$(mktemp -d)"
     got=""
     # 官方源连不上时，换国内的镜像（内容一样，下面会对校验码）
     for base in "https://nodejs.org/dist/latest-v$NODE_MAJOR.x" "https://npmmirror.com/mirrors/node/latest-v$NODE_MAJOR.x"; do
       echo "  没有合适的 Node，从 $(echo "$base" | cut -d/ -f3) 下载一份（只给 Vibe Learning 用）"
       sums="$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 "$base/SHASUMS256.txt")" || continue
-      file="$(printf '%s\n' "$sums" | awk -v a="darwin-$ARCH.tar.gz" '$2 ~ a"$" {print $2; exit}')"
+      file="$(printf '%s\n' "$sums" | awk -v a="-$OS-$ARCH.tar.gz" '$2 ~ a"$" {print $2; exit}')"
       want="$(printf '%s\n' "$sums" | awk -v f="$file" '$2 == f {print $1; exit}')"
       [ -n "$file" ] && [ -n "$want" ] || continue
       curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --max-time 900 -o "$TMPN/$file" "$base/$file" || continue
-      [ "$(shasum -a 256 "$TMPN/$file" | awk '{print $1}')" = "$want" ] || { echo "  校验码对不上，换一个源"; continue; }
+      [ "$(sha256 "$TMPN/$file")" = "$want" ] || { echo "  校验码对不上，换一个源"; continue; }
       got="$TMPN/$file"; break
     done
     [ -n "$got" ] || fail "Node 下载失败，看看网络。也可以自己从 https://nodejs.org 装好 Node，再运行一次。"
@@ -103,8 +111,8 @@ main() {
   fi
   echo "  用这个：${NODE}（$("$NODE" -v)）"
 
-  # ---------- 4. 图标、快捷方式、打开 ----------
-  step "做图标，打开首页"
+  # ---------- 4. 打开（Mac 上先做图标） ----------
+  step "$([ "$(uname -s)" = "Darwin" ] && echo '做图标，打开首页' || echo '打开首页')"
   "$NODE" "$DIR/setup.mjs"
 }
 
