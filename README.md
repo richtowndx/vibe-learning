@@ -30,21 +30,29 @@
 
 一两分钟就装好。装好后浏览器会自己打开首页，桌面上多一个「Vibe Learning」图标（Mac 上），AI 会告诉你怎么用。
 
-**方法二**：打开「终端」，粘贴这一行，按回车：
+**方法二**：打开「终端」，粘贴这一行，按回车（装到 `~/.claude/skills/vibe-learning/`）：
+
+```
+git clone https://github.com/richtowndx/vibe-learning ~/.claude/skills/vibe-learning && bash ~/.claude/skills/vibe-learning/install.sh
+```
+
+主要用 Pi 的话装到 `~/.agents/skills/vibe-learning/`（Pi 从这里读技能）：
+
+```
+git clone https://github.com/richtowndx/vibe-learning ~/.agents/skills/vibe-learning && bash ~/.agents/skills/vibe-learning/install.sh
+```
+
+电脑上没有 `git`（新 Mac 会弹窗让你装），用这一行，不用 git：
 
 ```
 curl -fsSL https://raw.githubusercontent.com/richtowndx/vibe-learning/main/install.sh | bash
 ```
 
-它装到 `~/.claude/skills/vibe-learning/`。主要用 Pi 的话，装到 Pi 读技能的地方，换成这一行：
-
-```
-curl -fsSL https://raw.githubusercontent.com/richtowndx/vibe-learning/main/install.sh | VIBE_LEARNING_DIR="$HOME/.agents/skills/vibe-learning" bash
-```
+有的网络连不上 `raw.githubusercontent.com`（报 `Failed to connect`），那就用上面的 `git clone`。主要用 Pi 的话，在最后那个 `bash` 前面加上 `VIBE_LEARNING_DIR="$HOME/.agents/skills/vibe-learning" `。
 
 ### 给 AI 看：帮用户安装时照这个做
 
-1. 在终端运行 `curl -fsSL https://raw.githubusercontent.com/richtowndx/vibe-learning/main/install.sh | bash`（用户主要用 Pi 的话，像上面那样加 `VIBE_LEARNING_DIR`）。它会确认这台电脑上有 pi、codex 或 claude 中的一个，把程序放到 `~/.claude/skills/vibe-learning/`（同时是一个 skill，以后用户打 `/vibe-learning` 就能用；装到 `~/.agents/skills/` 的话，Pi 里打 `/skill:vibe-learning`），没有 18 版以上的 Node 就下载一份只给它用的（放在 `~/.vibe-learning/_node/`），再在「应用程序」里做图标、桌面放快捷方式（这两步只在 Mac 上）、打开首页。不需要管理员密码。
+1. 在终端运行 `curl -fsSL https://raw.githubusercontent.com/richtowndx/vibe-learning/main/install.sh | bash`；连不上 raw.githubusercontent.com 的话，改成先 `git clone https://github.com/richtowndx/vibe-learning <安装目录>`，再运行 `<安装目录>/install.sh`（用户主要用 Pi，安装目录用 `~/.agents/skills/vibe-learning`）。它会确认这台电脑上有 pi、codex 或 claude 中的一个，把程序放到 `~/.claude/skills/vibe-learning/`（同时是一个 skill，以后用户打 `/vibe-learning` 就能用；装到 `~/.agents/skills/` 的话，Pi 里打 `/skill:vibe-learning`），没有 18 版以上的 Node 就下载一份只给它用的（放在 `~/.vibe-learning/_node/`），再在「应用程序」里做图标、桌面放快捷方式（这两步只在 Mac 上）、打开首页。不需要管理员密码。
 2. 中途出错，照报错的话处理。多半是网络：上 GitHub 或 nodejs.org 要开代理的，请用户打开代理再运行一次。
 3. 跑完，把最后「装好了」那一段原样转告用户。
 

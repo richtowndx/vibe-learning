@@ -2,6 +2,8 @@
 # Vibe Learning：安装，或者更新到最新（Mac 和 Linux）。
 #
 #   curl -fsSL https://raw.githubusercontent.com/richtowndx/vibe-learning/main/install.sh | bash
+#   或者：git clone https://github.com/richtowndx/vibe-learning <装到哪> && bash <装到哪>/install.sh
+#       （有的网络连不上 raw.githubusercontent.com，用这个。从下载好的文件夹里运行，就装在那个文件夹；curl … | bash 时装到默认位置）
 #
 # 做的事：
 #   1. 确认这台电脑上有能用的 AI 命令：pi、codex 或 claude，有一个就行（页面上的 AI 用哪个，serve.mjs 自己检测）
@@ -21,7 +23,11 @@ main() {
   # 别的 fork 改这里，或者用环境变量 VIBE_LEARNING_REPO 指定（写成 用户名/仓库名）
   REPO="${VIBE_LEARNING_REPO:-richtowndx/vibe-learning}"
   BRANCH="main"
-  DIR="${VIBE_LEARNING_DIR:-$HOME/.claude/skills/vibe-learning}"
+  # 装到哪：这个脚本是从一个下载好的文件夹里运行的（旁边有 serve.mjs），又没说装到哪，就装在那个文件夹（更新也是这样）；
+  # curl … | bash 时没有这样的文件夹，装到默认位置
+  SELF=""
+  if [ -n "${BASH_SOURCE[0]:-}" ]; then SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"; fi
+  DIR="${VIBE_LEARNING_DIR:-$(if [ -n "$SELF" ] && [ -f "$SELF/serve.mjs" ]; then echo "$SELF"; else echo "$HOME/.claude/skills/vibe-learning"; fi)}"
   DATA="${VIBE_LEARNING_HOME:-$HOME/.vibe-learning}"
   NODE_MAJOR=22
 
