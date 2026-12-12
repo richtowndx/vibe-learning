@@ -1,7 +1,7 @@
 #!/bin/bash
 # Vibe Learning：安装，或者更新到最新（Mac 和 Linux）。
 #
-#   curl -fsSL https://raw.githubusercontent.com/Tasihi89/vibe-learning/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/richtowndx/vibe-learning/main/install.sh | bash
 #
 # 做的事：
 #   1. 确认这台电脑上有能用的 AI 命令：pi、codex 或 claude，有一个就行（页面上的 AI 用哪个，serve.mjs 自己检测）
@@ -17,7 +17,9 @@ set -euo pipefail
 # 整个脚本包在 main 里：用 curl … | bash 运行时，bash 先读完整个脚本再执行
 main() {
 
-  REPO="Tasihi89/vibe-learning"
+  # 从哪个仓库下载程序（只在这个脚本不是从仓库里运行的时候用到，比如 curl … | bash）：默认是本仓库；
+  # 别的 fork 改这里，或者用环境变量 VIBE_LEARNING_REPO 指定（写成 用户名/仓库名）
+  REPO="${VIBE_LEARNING_REPO:-richtowndx/vibe-learning}"
   BRANCH="main"
   DIR="${VIBE_LEARNING_DIR:-$HOME/.claude/skills/vibe-learning}"
   DATA="${VIBE_LEARNING_HOME:-$HOME/.vibe-learning}"
