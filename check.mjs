@@ -21,13 +21,14 @@ if (lint.errors.length) {
   console.error('格式有问题：\n' + lint.errors.map((e) => '- ' + e).join('\n'));
   process.exit(1);
 }
-// 页面从本机服务的 /_vendor/ 取开源库；这里用 file:// 打开，换成 vendor/ 的文件地址
-const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+// 页面从本机服务的 /_vendor/ 取开源库；这里用 file:// 打开，换成 vendor/ 的文件地址（地址下面定：snap 的 Chromium 读不到某些地方）
+const render = (vendorDir) => renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(vendorDir).href + '/');
 const chrome = process.env.CHROME || [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',
   '/usr/bin/google-chrome',
   '/usr/bin/chromium',
+  '/snap/bin/chromium',
 ].find((p) => fs.existsSync(p));
 if (!chrome) {
   console.error('找不到 Chrome。装好 Chrome，或者用环境变量 CHROME 指定路径。');
@@ -687,7 +688,10 @@ const runner = `<script>
 })();
 </script>`;
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-'));
+// snap 装的 Chromium 读不到 /tmp（它有自己的 /tmp），也读不到 ~/.cache 这类隐藏目录（AppArmor 拦），只能读它自己的数据目录 ~/snap/<名字>/common（/snap/bin/chromium 链到 /usr/bin/snap，名字从路径里取）
+const tmp = fs.mkdtempSync(path.join(chrome.startsWith('/snap/') ? path.join(os.homedir(), 'snap', chrome.split('/').filter(Boolean).slice(1).find((s) => s !== 'bin') ?? 'chromium', 'common') : os.tmpdir(), 'vl-check-'));
+// snap 的 Chromium 还读不到隐藏目录里的东西（这个文件夹常在 ~/.claude、~/.agents 下），vendor/ 就复制一份到它读得到的地方
+const pageHtml = chrome.startsWith('/snap/') ? (fs.cpSync(path.join(HERE, 'vendor'), path.join(tmp, 'vendor'), { recursive: true }), render(path.join(tmp, 'vendor'))) : render(path.join(HERE, 'vendor'));
 const file = path.join(tmp, 'index.html');
 fs.writeFileSync(file, pageHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
 
